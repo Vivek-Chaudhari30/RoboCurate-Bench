@@ -1,16 +1,36 @@
-# RoboCurate-Bench
+<h1 align="center">RoboCurate-Bench: Does Cleaning Robot Data Beat a Random Subset?</h1>
 
-**Does cleaning your robot data actually help?**
+<p align="center">Vivek Chaudhari</p>
+<p align="center">Northeastern University</p>
+<p align="center"><b>Pre-registered benchmark protocol &middot; results pending GPU calibration (M0)</b></p>
 
-Many tools now promise to find the "bad" demonstrations in a robot dataset. RoboCurate-Bench tests whether
-training on the episodes a cleaner keeps beats training on **size-matched random subsets of the same data**, the
-placebo. Policies are trained under one fixed protocol and evaluated in simulation. The protocol is the product. A
-fast wrong number is worse than no number.
+<p align="center">
+  <img src="docs/assets/pipeline.svg" alt="RoboCurate-Bench pipeline: a 200-episode mixture with planted defects is scored by each cleaner; the cleaner's kept half is compared with K = 8 random subsets of the same size, full data and a label oracle; every condition trains the same policy (ACT or Diffusion Policy) for the same steps over n seeds; the final checkpoint is evaluated on 200 fixed rollouts and compared with the D-026 balanced t-test and Holm correction." width="100%">
+</p>
+
+RoboCurate-Bench tests whether a robot-data cleaner (an episode filter) improves imitation learning. Each cleaner
+keeps 50% of a simulated mixture with planted defects (pauses, jitter, failed grasps), and the policy trained on
+that selection is compared with **K = 8 random subsets of the same size** (the placebo), with full data, and with a
+label oracle. Every condition trains the same policy for the same number of gradient steps, only the final
+checkpoint is evaluated, on 200 fixed rollouts, and the comparisons are tested over training runs with the D-026
+balanced t-test and Holm's correction.
+
+This repository contains the protocol, the mixtures and defect injection, the cleaner API and its entrants
+(wrapped checkers, reward-model filters, reimplementations and our own scorer), the training and evaluation
+command builders on top of LeRobot, the run planner and executor, and the statistics and report.
+The protocol is the product: a fast wrong number is worse than no number.
 
 > **Results: pending.** The software core and the launch entrants are built and tested on CPU. GPU calibration (M0)
 > has not run yet. Every number you can produce today comes from the **fake backend** and is labeled FAKE.
 
-## Protocol in plain language
+## Tasks
+
+| task | environment | policy | data | status |
+|---|---|---|---|---|
+| A | ALOHA sim transfer-cube | ACT | 200 episodes: scripted, scripted replay with jitter / failed grasp, human, policy rollouts; 50% pause defects | CPU part built; rollouts in GPU phase |
+| B | PushT | Diffusion Policy | 306 episodes: `lerobot/pusht` (206 human) + 100 policy rollouts; 50% pause defects | conditional on D-030 checks |
+
+## Protocol
 
 - **Placebo, not just full data.** Every selection-track entrant is compared with K ≥ 8 random subsets of the same
   size, at the same episode budget (launch budget: keep 50%), and with full data. A cleaner that only "helps"
@@ -39,7 +59,31 @@ fast wrong number is worse than no number.
 
 Full rules: [CLAUDE.md](CLAUDE.md). Decisions: [DECISIONS.md](DECISIONS.md). Status: [PROGRESS.md](PROGRESS.md).
 
-## Architecture
+## Code
+
+```bash
+conda create -n rcb python=3.12 && conda activate rcb
+pip install -r requirements.lock && pip install -e ".[dev]" --no-deps
+cp scripts/env.example.sh scripts/env.sh && source scripts/env.sh
+```
+
+### Run the pipeline (CPU, fake backend)
+
+```bash
+robocurate plan configs/grids/task_a_v0.yaml
+robocurate prepare configs/grids/task_a_v0.yaml --backend fake
+robocurate run configs/grids/task_a_v0.yaml --backend fake --fake-params configs/fake/e2e_test.yaml
+robocurate report "$ROBOCURATE_SCRATCH/results/task_a_v0-fake" --site out/site
+robocurate reproduce <cell-id> --results-dir "$ROBOCURATE_SCRATCH/results/task_a_v0-fake" --backend fake \
+  --selections-dir "$ROBOCURATE_SCRATCH/selections/task_a_v0-fake"
+robocurate submit examples/cleaner_template/src/rcb_template_cleaner/cleaner.py
+```
+
+To submit your own cleaner, see [docs/submit.md](docs/submit.md).
+
+GPU runs follow [docs/runbook_gpu.md](docs/runbook_gpu.md).
+
+### Repository layout
 
 ```
 configs/          protocol.yaml (seeds, budgets, test), tasks/, grids/, mixtures/, calibration/
@@ -52,7 +96,7 @@ src/robocurate/
   report/         statistics (D-026 primary; D-016/D-019 diagnostics), report.md, plot, static leaderboard site
 ```
 
-Entrants:
+## Entrants
 
 | entrant | track | kind |
 |---|---|---|
@@ -69,23 +113,6 @@ Entrants:
 | `rcb_score` | selection | ours, v1 frozen |
 
 Baselines are random subsets, full data and the oracle.
-
-## Quickstart (CPU, fake backend)
-
-```bash
-conda create -n rcb python=3.12 && conda activate rcb
-pip install -r requirements.lock && pip install -e ".[dev]" --no-deps
-cp scripts/env.example.sh scripts/env.sh && source scripts/env.sh
-robocurate plan configs/grids/task_a_v0.yaml
-robocurate prepare configs/grids/task_a_v0.yaml --backend fake
-robocurate run configs/grids/task_a_v0.yaml --backend fake --fake-params configs/fake/e2e_test.yaml
-robocurate report "$ROBOCURATE_SCRATCH/results/task_a_v0-fake" --site out/site
-robocurate reproduce <cell-id> --results-dir "$ROBOCURATE_SCRATCH/results/task_a_v0-fake" --backend fake \
-  --selections-dir "$ROBOCURATE_SCRATCH/selections/task_a_v0-fake"
-robocurate submit examples/cleaner_template/src/rcb_template_cleaner/cleaner.py
-```
-
-To submit your own cleaner, see [docs/submit.md](docs/submit.md).
 
 ## Related work
 
@@ -124,6 +151,17 @@ real operator-skill variation, robomimic tasks, BC-RNN, and analyses of what cur
   Evidence: [docs/findings_cupid.md](docs/findings_cupid.md). The pre-registered influence entrant is
   gradsim-return (D-036): CUPID's return-weighted objective with plain gradient similarity (TracIn); toybed AUROC
   1.000 on diffusion (enabled for diffusion tasks) and 0.383 on the ACT-style toybed (not enabled for ACT).
+
+## Citation
+
+```bibtex
+@misc{chaudhari2026robocuratebench,
+  title  = {RoboCurate-Bench: Does Cleaning Robot Data Beat a Random Subset?},
+  author = {Chaudhari, Vivek},
+  year   = {2026},
+  howpublished = {\url{https://github.com/Vivek-Chaudhari30/RoboCurate-Bench}}
+}
+```
 
 ## License
 
