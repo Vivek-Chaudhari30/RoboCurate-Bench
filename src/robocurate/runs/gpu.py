@@ -3,11 +3,14 @@
 Busy rule: refuse to start if any process NOT owned by the current user uses > 2 GB, or if GPU utilization
 is > 10% while any foreign process is present. Parsing is separated from querying so it is CPU-testable.
 
-Every nvidia-smi query is scoped to the GPU(s) named in CUDA_VISIBLE_DEVICES (`nvidia-smi -i`), i.e. the GPU our
-runs use. Unscoped, a multi-GPU host reports every card: the busy check judged other cards' users, the samplers
-read the first card whatever we ran on, and one failed card ("Unable to determine the device handle for GPU0 ...",
-seen on kyoto 2026-11-28) broke the parse. Name the GPU by UUID (`nvidia-smi -L`); an integer index is accepted
-only with CUDA_DEVICE_ORDER=PCI_BUS_ID, because CUDA's default order (FASTEST_FIRST) need not match nvidia-smi's.
+Every check is about the GPU(s) named in CUDA_VISIBLE_DEVICES, i.e. the GPU our runs use. nvidia-smi is queried
+for all cards (with uuid, index and bus id per row) and the visible ones are selected from those rows; compute
+processes are matched by gpu_uuid. Unselected, a multi-GPU host mixes cards: the busy check judged other cards' users
+and the samplers read the host's first card. `nvidia-smi -i` is not used: on kyoto (2026-11-28), with GPU0 failed
+("Unable to determine the device handle for GPU0 ..."), the unscoped query returned GPU1's row (error on stderr,
+exit 0) while `-i <GPU1 uuid>` returned no row. Name the GPU by UUID (`nvidia-smi -L`); an integer index is
+accepted only with CUDA_DEVICE_ORDER=PCI_BUS_ID, because CUDA's default order (FASTEST_FIRST) need not match
+nvidia-smi's.
 """
 
 from __future__ import annotations
@@ -69,13 +72,12 @@ def parse_util_mem(text: str) -> list[tuple[float, float]]:
 
 
 def visible_devices(env: dict | None = None) -> list[str]:
-    """GPU ids in CUDA_VISIBLE_DEVICES (UUIDs or indices); [] when unset or empty."""
+    """GPU ids in CUDA_VISIBLE_DEVICES (UUIDs, indices or bus ids); [] when unset or empty."""
     v = (os.environ if env is None else env).get("CUDA_VISIBLE_DEVICES", "")
     return [t.strip() for t in v.split(",") if t.strip()]
 
 
-def smi_select(env: dict | None = None) -> list[str]:
-    """`-i <ids>` for nvidia-smi, naming exactly the GPUs CUDA_VISIBLE_DEVICES makes visible."""
+def _check_ids(env: dict | None = None) -> list[str]:
     env = os.environ if env is None else env
     ids = visible_devices(env)
     if not ids:
@@ -83,7 +85,63 @@ def smi_select(env: dict | None = None) -> list[str]:
     if any(t.lstrip("-").isdigit() for t in ids) and env.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
         raise GPUUnavailable(f"CUDA_VISIBLE_DEVICES={','.join(ids)} uses indices: set CUDA_DEVICE_ORDER=PCI_BUS_ID "
                              "(CUDA's default order may differ from nvidia-smi's) or use the GPU UUID")
-    return ["-i", ",".join(ids)]
+    return ids
+
+
+@dataclass(frozen=True)
+class GPURow:
+    index: str
+    uuid: str
+    bus_id: str
+    util: float
+    mem_mb: float
+
+
+GPU_FIELDS = "index,uuid,pci.bus_id,utilization.gpu,memory.used"
+
+
+def parse_gpu_rows(text: str) -> list[GPURow]:
+    """Parse `nvidia-smi --query-gpu=index,uuid,pci.bus_id,utilization.gpu,memory.used --format=csv,noheader,nounits`.
+    Non-data lines (per-device errors) are dropped."""
+    out = []
+    for line in text.strip().splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) < 5 or not parts[1].startswith("GPU-"):
+            continue
+        nums = _floats(",".join(parts[3:5]), 2)
+        if nums is not None:
+            out.append(GPURow(parts[0], parts[1], parts[2], nums[0], nums[1]))
+    return out
+
+
+def _norm_bus(b: str) -> str:
+    return b.lower().split(":", 1)[-1] if b.count(":") == 2 else b.lower()  # 00000000:2E:00.0 == 2E:00.0
+
+
+def select_rows(rows: list[GPURow], ids: list[str]) -> list[GPURow]:
+    """The rows CUDA_VISIBLE_DEVICES names (by UUID, index or bus id), in its order. Raises if any id is missing."""
+    out = []
+    for t in ids:
+        hit = [r for r in rows if t.lower() == r.uuid.lower() or t == r.index
+               or (":" in t and _norm_bus(t) == _norm_bus(r.bus_id))]
+        if not hit:
+            raise GPUUnavailable(f"CUDA_VISIBLE_DEVICES id {t} is not among nvidia-smi's GPUs "
+                                 f"({', '.join(f'{r.index}={r.uuid}' for r in rows) or 'none listed'})")
+        out.append(hit[0])
+    return out
+
+
+def parse_compute_apps_by_gpu(text: str) -> list[tuple[str, int, float]]:
+    """Parse `nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits`."""
+    out = []
+    for line in text.strip().splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) < 3 or not parts[0].startswith("GPU-"):
+            continue
+        nums = _floats(",".join(parts[1:3]), 2)
+        if nums is not None:
+            out.append((parts[0], int(nums[0]), nums[1]))
+    return out
 
 
 def decide_busy(procs: list[GPUProc], util: list[float], me: str) -> str | None:
@@ -102,15 +160,20 @@ def _exec(argv: list[str]) -> subprocess.CompletedProcess:
 
 
 def _smi(*args: str) -> str:
-    """nvidia-smi scoped to the visible GPU(s). A non-zero exit with no output is an error; a non-zero exit with
-    output is kept for the parsers, which drop non-data lines and must still find a row."""
+    """nvidia-smi over all GPUs. A non-zero exit with no output is an error; otherwise the parsers keep data rows
+    only (a failed card's error line is dropped) and the caller selects the visible GPU's rows."""
     exe = shutil.which("nvidia-smi")
     if exe is None:
         raise GPUUnavailable("nvidia-smi not found")
-    p = _exec([exe, *smi_select(), *args])
+    p = _exec([exe, *args])
     if p.returncode != 0 and not p.stdout.strip():
         raise GPUUnavailable(f"nvidia-smi {' '.join(args)} exited {p.returncode}: {p.stderr.strip()[:300]}")
     return p.stdout
+
+
+def visible_rows() -> list[GPURow]:
+    ids = _check_ids()
+    return select_rows(parse_gpu_rows(_smi(f"--query-gpu={GPU_FIELDS}", "--format=csv,noheader,nounits")), ids)
 
 
 def _owner(pid: int) -> str:
@@ -120,19 +183,17 @@ def _owner(pid: int) -> str:
 
 def query() -> tuple[list[GPUProc], list[float]]:
     """Compute processes and utilization of the visible GPU(s)."""
-    apps = parse_compute_apps(_smi("--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"))
-    util = parse_utilization(_smi("--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"))
-    if not util:
-        raise GPUUnavailable("nvidia-smi returned no utilization row for the visible GPU(s)")
-    return [GPUProc(pid, mb, _owner(pid)) for pid, mb in apps], util
+    rows = visible_rows()
+    uuids = {r.uuid.lower() for r in rows}
+    apps = [(pid, mb) for u, pid, mb in parse_compute_apps_by_gpu(
+        _smi("--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits")) if u.lower() in uuids]
+    return [GPUProc(pid, mb, _owner(pid)) for pid, mb in apps], [r.util for r in rows]
 
 
 def util_mem() -> tuple[float, float]:
     """(max utilization %, max used memory GiB) over the visible GPU(s)."""
-    rows = parse_util_mem(_smi("--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"))
-    if not rows:
-        raise GPUUnavailable("nvidia-smi returned no utilization/memory row for the visible GPU(s)")
-    return max(u for u, _ in rows), max(m for _, m in rows) / 1024
+    rows = visible_rows()
+    return max(r.util for r in rows), max(r.mem_mb for r in rows) / 1024
 
 
 def check_free() -> None:
