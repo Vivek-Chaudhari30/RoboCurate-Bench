@@ -235,6 +235,12 @@ class LocalProbe(Probe):  # pragma: no cover - needs a GPU; exercised only on ho
         self._ckpt: Path | None = None
         self._subset: Path | None = None
 
+    def fresh(self, name: str) -> Path:
+        """An empty probe directory workdir/<name>. Stages b-d rerun on every invocation, so a directory left by an
+        earlier (or interrupted) invocation is removed first: it holds only throwaway measurement outputs, and
+        materialize_subset / lerobot-train refuse non-empty output directories (kyoto, 2026-11-28)."""
+        return fresh_dir(self.workdir, name)
+
     def gpu_busy(self) -> str | None:
         import getpass
 
@@ -250,7 +256,7 @@ class LocalProbe(Probe):  # pragma: no cover - needs a GPU; exercised only on ho
 
             meta = load_metadata(self.cal.dataset)
             eps = list(range(meta.total_episodes))
-            self._subset = materialize_subset(self.cal.dataset, None, eps, self.workdir / "smoke_subset")
+            self._subset = materialize_subset(self.cal.dataset, None, eps, self.fresh("smoke_subset"))
         return self._subset
 
     def smoke(self, num_workers: int) -> SmokeResult:
@@ -261,7 +267,7 @@ class LocalProbe(Probe):  # pragma: no cover - needs a GPU; exercised only on ho
 
         task = load_task(resolve_config_path(self.cal.task), mode="calibration")
         proto = load_protocol(resolve_config_path(self.cal.protocol), mode="calibration")
-        out = self.workdir / f"smoke_w{num_workers}"
+        out = self.fresh(f"smoke_w{num_workers}")
         spec = RunSpec(task.name, Condition.full(), 1.0, None, int(self.cal.train_seeds[0]))
         cmd = build_train_cmd(task, spec, SubsetDataset(f"{self.cal.dataset}_train", self._dataset()), out / "train",
                               steps=SMOKE_STEPS, num_workers=num_workers, batch_size=default_batch_size())
@@ -295,7 +301,7 @@ class LocalProbe(Probe):  # pragma: no cover - needs a GPU; exercised only on ho
 
         task = load_task(resolve_config_path(self.cal.task), mode="calibration")
         proto = load_protocol(resolve_config_path(self.cal.protocol), mode="calibration")
-        out = self.workdir / f"evaltiming_b{batch}"
+        out = self.fresh(f"evaltiming_b{batch}")
         cmd = build_eval_cmd(self._ckpt, n_episodes, int(proto.calibration_seed_start), batch,
                              env_type=task.env_type, env_task=task.env_task, output_dir=out)
         cmd[0] = console_script(cmd[0])
@@ -306,6 +312,19 @@ class LocalProbe(Probe):  # pragma: no cover - needs a GPU; exercised only on ho
 
     def util_sampler(self):
         return UtilSampler()
+
+
+def fresh_dir(workdir: Path, name: str) -> Path:
+    """Remove workdir/<name> if present and return its path. Only a direct child of workdir is ever removed."""
+    workdir = Path(workdir).resolve()
+    if not name or "/" in name or name in (".", ".."):
+        raise KitError(f"probe directory name must be a plain child name, got {name!r}")
+    d = workdir / name
+    if d.is_symlink() or d.is_file():
+        d.unlink()
+    elif d.exists():
+        shutil.rmtree(d)
+    return d
 
 
 def console_script(name: str) -> str:
