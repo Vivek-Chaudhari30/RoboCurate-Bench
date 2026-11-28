@@ -11,7 +11,7 @@ tmux, on the branch Vivek names, with a clean git tree.
   mitigation is DataLoader `num_workers` (speed, not results), and it is recorded per run.
 - **Environment:** `source scripts/env.sh` **before** Python starts. LeRobot reads `HF_LEROBOT_HOME` once, at
   import (`lerobot/utils/constants.py:69`), and the kit checks this. Before the first real run, edit
-  `scripts/env.sh` so that `ROBOCURATE_SCRATCH` is the D-027 path and `CUDA_VISIBLE_DEVICES` is set; its CPU-only
+  `scripts/env.sh` so that `ROBOCURATE_SCRATCH` is the D-027 path and `CUDA_VISIBLE_DEVICES` names the GPU by its UUID (`nvidia-smi -L`; every nvidia-smi check is scoped to it, runs/gpu.py, and an integer index needs `CUDA_DEVICE_ORDER=PCI_BUS_ID`); its CPU-only
   line must go only when the task prompt allows GPU use.
 - **Disk:** at most 200 GB under the scratch directory. df and quota are checked at startup, and the disk guard is
   checked again before every run.

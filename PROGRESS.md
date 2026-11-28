@@ -2142,3 +2142,10 @@ Branch `feat/lerobot-reference-adapter` from main `11e458d`. PRs #3, #5 and #6 w
 | UTC | what changed | commands | outcome |
 |---|---|---|---|
 | 2026-11-28T21:10Z | README restructured in paper style (centered title, author, status line, pipeline figure, summary, Tasks, Protocol, Code, Entrants, Citation); new figure `docs/assets/pipeline.svg`. No protocol or code change. | `pytest -q -m "not gpu and not slow"`; `ruff check .` | pytest 296 passed, 1 xfailed; ruff clean; GPU-h 0 |
+
+## GPU checks scoped to the visible GPU (2026-11-28, CPU only, GPU-h 0)
+
+| UTC | what changed | commands | outcome | GPU-h |
+|---|---|---|---|---|
+| 2026-11-28T21:05Z | Branch cleanup (Vivek's one-time override of the CLAUDE.md no-delete rule, in chat): deleted 12 remote branches (9 merged into main; chore/pin-task-b, feat/camera-rollouts, feat/scripted-transfer from the PRs closed as superseded, still recoverable from the closed PRs) and 13 merged local branches. Kept main and two branches checked out in Conductor worktrees. | `git push origin --delete ...`; `git branch -d ...` | remote: main only | 0 |
+| 2026-11-28T21:20Z | On kyoto, GPU0 reports "Unable to determine the device handle for GPU0: 0000:2D:00.0: Unknown Error"; GPU1 (RTX A6000, 2E:00.0) is healthy. runs/gpu.py and the M0 UtilSampler queried every GPU without `-i`: the busy check judged other cards and broke on the error line, and the sampler read the host's first GPU whatever the run used. Now every nvidia-smi query is scoped to CUDA_VISIBLE_DEVICES (`-i`); integer ids need CUDA_DEVICE_ORDER=PCI_BUS_ID (UUIDs preferred); parsers drop non-data lines; a non-zero exit with no row raises GPUUnavailable, never "free". Runbook section 0 and env.example.sh say to set the GPU UUID. Host choice (kyoto vs hokkaido) is not decided here. | `pytest -q tests/test_gpu_visible.py`; `pytest -q -m "not gpu and not slow"`; `ruff check .` | 6 new tests (fake nvidia-smi with the kyoto error); default 302 passed + 1 xfailed; ruff clean | 0 |
