@@ -90,7 +90,8 @@ def cmd_prepare(args) -> int:
             rollouts = LeRobotRolloutBackend(plan.task.env_type, plan.task.env_task, device=args.device)
             # A path string is not a policy: gradsim_return calls policy.eval() and demo_score rolls the
             # object out (curation/rollouts.py checkpoint_dir). None still raises PrepareError.
-            loader = reference_policy_loader(plan.task.env_type, plan.task.env_task, args.device)
+            loader = reference_policy_loader(plan.task.env_type, plan.task.env_task, args.device,
+                                             dataset_root=root, repo_id=plan.task.train_dataset)
         res = P.LocalResources(root, device=args.device, progress_model=progress, rollout_backend=rollouts,
                                reference_policy_path=args.reference_policy, reference_loader=loader)
         factory = P.local_context_factory(plan.protocol, res, out)

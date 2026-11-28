@@ -34,14 +34,23 @@ def write_fake_checkpoints(paths: list[Path], policy_type: str, env_type: str, e
     from lerobot.envs.factory import make_env_config
     from lerobot.policies.factory import make_policy, make_policy_config, make_pre_post_processors
 
-    if policy_type != "act":
-        raise SystemExit("fake checkpoints are implemented for ACT only")
-    env_cfg = make_env_config(env_type, task=env_task)
+    tiny = {
+        "act": dict(dim_model=32, n_heads=2, dim_feedforward=64, n_encoder_layers=1, n_decoder_layers=1,
+                    chunk_size=4, n_action_steps=4, use_vae=False, pretrained_backbone_weights=None),
+        # field names: policies/diffusion/configuration_diffusion.py:104-149
+        "diffusion": dict(n_obs_steps=2, horizon=8, n_action_steps=4, down_dims=(16, 32), kernel_size=3,
+                          n_groups=8, diffusion_step_embed_dim=16, spatial_softmax_num_keypoints=4,
+                          pretrained_backbone_weights=None, num_train_timesteps=20, num_inference_steps=2),
+    }
+    if policy_type not in tiny:
+        raise SystemExit(f"fake checkpoints are implemented for {sorted(tiny)} only")
+    kw = {"task": env_task}
+    if env_type == "pusht":  # gym_pusht renders 96x96 (gym_pusht/envs/pusht.py:143-144); PushtEnv declares 384 but
+        kw.update(observation_height=96, observation_width=96)  # its gym_kwargs never pass it (envs/configs.py)
+    env_cfg = make_env_config(env_type, **kw)
     for i, p in enumerate(paths):
         torch.manual_seed(i)
-        cfg = make_policy_config("act", dim_model=32, n_heads=2, dim_feedforward=64, n_encoder_layers=1,
-                                 n_decoder_layers=1, chunk_size=4, n_action_steps=4, use_vae=False,
-                                 pretrained_backbone_weights=None, device="cpu")
+        cfg = make_policy_config(policy_type, device="cpu", **tiny[policy_type])
         pol = make_policy(cfg, env_cfg=env_cfg)
         pre, post = make_pre_post_processors(cfg, dataset_stats=None)
         pol.save_pretrained(p)
