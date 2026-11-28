@@ -44,8 +44,30 @@ def _flat_grads_mlp(policy, states, actions) -> torch.Tensor:
     return per_sample_projected_grads(policy, states, actions, None)
 
 
+def _gradsim_scores_large(policy, eps, rollouts, seed: int) -> tuple[dict[int, float], dict]:
+    """Same score for a large policy (curation/lerobot_reference.py): by linearity, sum_i g_i . u is the gradient of
+    the episode's summed square output dotted with u, so no per-sample gradient is ever materialized."""
+    gen = torch.Generator().manual_seed(seed)
+    torch.manual_seed(seed)
+    n = min(N_ROLLOUTS, rollouts.remaining)
+    res = rollouts.rollout(policy.reseed(seed), rollouts.next_seeds(n))
+    u = None
+    for r in res:
+        if r.length == 0:
+            continue
+        g = policy.square_grad_sum(policy.rollout_samples(r), gen) * (1.0 if r.success else -1.0)
+        u = g if u is None else u + g
+    if u is None:
+        raise RuntimeError("gradsim-return: no non-empty rollouts")
+    psi = {e.episode_index: float(policy.square_grad_sum(policy.episode_samples(e), gen) @ u) for e in eps}
+    return psi, {"family": policy.policy_family, "n_rollouts": len(res),
+                 "n_success": int(sum(r.success for r in res)), "sigma": None, "n_params": int(len(u))}
+
+
 def gradsim_scores(policy, view: DatasetView, rollouts, seed: int) -> tuple[dict[int, float], dict]:
     eps = list(view)
+    if hasattr(policy, "square_grad_sum"):
+        return _gradsim_scores_large(policy, eps, rollouts, seed)
     diffusion = getattr(policy, "policy_family", None) == "diffusion"
     gen = torch.Generator().manual_seed(seed)
     torch.manual_seed(seed)

@@ -57,8 +57,8 @@ GPU-h(M0) ≈ 11 × per_run_h + smoke + autoconf
 
 ## 2. M0, Task B (PushT + Diffusion Policy, D-030)
 
-**Prerequisite:** install lerobot's `pusht` extra and diffusers on hokkaido and pin them in `requirements.lock`
-(decision needed). The checks used gym-pusht 0.1.8, pymunk 6.11.1 and diffusers 0.39.0 in a scratch venv.
+**Prerequisite:** the rcb env on hokkaido includes the `pusht` extra (`pip install -e '.[pusht]'`). The extra pins
+gym-pusht 0.1.8, pymunk 6.11.1 and diffusers 0.39.0, and all three are locked in `requirements.lock` (43bc944).
 
 ```bash
 scripts/m0_pipeline.sh --task b
@@ -94,9 +94,14 @@ pipeline stops by design, and Vivek decides (for example, fix the eval batch siz
      (`scripts/prepare_gpu_scores.sh` selects them).
    - Reference-policy entrants (demo_score; gradsim_return on Task B) need `--reference-policy <M0 seed-1000 final
      checkpoint>`.
-   - **Still needed for those last two on real tasks:** an adapter exposing a LeRobot ACT/Diffusion checkpoint
-     through the interface the entrants use (`loss(batch)` / `act`; for diffusion, `denoiser`, `alphas_cumprod`,
-     `make_samples`). They are tested on the toybed policies only.
+   - demo_score rolls out the plain LeRobot policy through `LeRobotRolloutBackend` and reads the rollout states;
+     nothing else is needed.
+   - gradsim_return (Task B only, D-036) gets the checkpoint wrapped in `LeRobotDiffusionReference`
+     (`curation/lerobot_reference.py`). Rollouts are recorded with camera frames. Dataset samples are LeRobot's own
+     training windows. The score is the gradient of the summed CUPID square output dotted with u, over all
+     parameters, so no per-sample gradients are materialized: two ~1 GB vectors at ~2.6e8 parameters.
+   - CPU-tested with a tiny random diffusion checkpoint (`tests/test_lerobot_reference.py`), including real PushT
+     rollouts through LeRobot's eval `rollout()`. Not yet run at full size.
    - GPU-h = the Robometer pass plus rollouts, reported as curation cost.
 
 ## 4. Freeze (eval-v1)

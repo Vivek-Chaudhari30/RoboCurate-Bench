@@ -31,6 +31,9 @@ class RolloutResult:
     states: np.ndarray | None = None
     actions: np.ndarray | None = None
     info: dict[str, Any] = field(default_factory=dict)
+    # Per-frame observations (key -> (length, ...); camera frames uint8 (length, C, H, W)). Recorded only for
+    # policies that set wants_rollout_observations (curation/lerobot_reference.py).
+    observations: dict[str, np.ndarray] | None = None
 
 
 class RolloutBackend(Protocol):
@@ -150,11 +153,16 @@ def load_lerobot_policy(path: str | Path, env_type: str, env_task: str, device: 
     return policy
 
 
-def reference_policy_loader(env_type: str, env_task: str, device: str) -> Callable[[Path], Any]:
-    """Loader installed by `robocurate prepare --reference-policy`. Returns a policy, not the path."""
+def reference_policy_loader(env_type: str, env_task: str, device: str, dataset_root: str | Path | None = None,
+                            repo_id: str | None = None) -> Callable[[Path], Any]:
+    """Loader installed by `robocurate prepare --reference-policy`. Returns a policy, not the path. Diffusion
+    checkpoints come wrapped for gradsim_return (curation/lerobot_reference.py), which reads the training windows
+    of `repo_id` at `dataset_root`."""
 
     def load(path: Path) -> Any:
-        return load_lerobot_policy(path, env_type, env_task, device)
+        from robocurate.curation.lerobot_reference import load_reference
+
+        return load_reference(path, env_type, env_task, device, dataset_root, repo_id)
 
     return load
 
@@ -165,21 +173,30 @@ class LeRobotRolloutBackend:
     Mirrors how lerobot-eval builds env/policy/processors (scripts/lerobot_eval.py:753-783) and how it reduces
     per-episode success (scripts/lerobot_eval.py:534-560), but with seeds supplied by RolloutService.
     A path loads a policy. A policy object is used as-is; its checkpoint directory is
-    `config.pretrained_path`, not `str(policy)`.
+    `config.pretrained_path`, not `str(policy)`. A wrapper with `lerobot_policy` (LeRobotDiffusionReference) is
+    unwrapped, and its `wants_rollout_observations` makes every result carry its per-frame observations.
+    `episode_length` overrides the env's default; it exists for the CPU tests only.
     """
 
-    def __init__(self, env_type: str, env_task: str, n_envs: int = 10, device: str = "cuda"):
+    def __init__(self, env_type: str, env_task: str, n_envs: int = 10, device: str = "cuda",
+                 episode_length: int | None = None):
         self.env_type, self.env_task, self.n_envs, self.device = env_type, env_task, n_envs, device
+        self.episode_length = episode_length
 
-    def run(self, policy: Any, seeds: Sequence[int]) -> list[RolloutResult]:  # pragma: no cover - GPU only
+    def run(self, policy: Any, seeds: Sequence[int]) -> list[RolloutResult]:
         import torch
         from lerobot.envs.factory import make_env, make_env_config, make_env_pre_post_processors
         from lerobot.policies import make_pre_post_processors
         from lerobot.scripts.lerobot_eval import rollout
         from lerobot.utils.constants import OBS_STATE  # "observation.state", utils/constants.py:23
 
+        want_obs = bool(getattr(policy, "wants_rollout_observations", False))
+        policy = getattr(policy, "lerobot_policy", policy)
         path = checkpoint_dir(policy)
-        env_cfg = make_env_config(self.env_type, task=self.env_task)
+        kw = {"task": self.env_task}
+        if self.episode_length is not None:
+            kw["episode_length"] = int(self.episode_length)
+        env_cfg = make_env_config(self.env_type, **kw)
         pol = (load_lerobot_policy(path, self.env_type, self.env_task, self.device)
                if isinstance(policy, (str, Path)) else policy)
         pol.eval()
@@ -200,12 +217,18 @@ class LeRobotRolloutBackend:
             n_steps = d["done"].shape[1]
             mask = (torch.arange(n_steps)[None, :] <= (done_idx + 1)[:, None]).int()
             succ = (d["success"] * mask).any(dim=1)
-            obs_state = d["observation"].get(OBS_STATE)  # (batch, seq + 1, dim), scripts/lerobot_eval.py:189-191
+            obs = d["observation"]
+            obs_state = obs.get(OBS_STATE)  # (batch, seq + 1, dim), scripts/lerobot_eval.py:189-191
             for j, s in enumerate(chunk):
                 L = int(done_idx[j]) + 1
+                rec = None
+                if want_obs:  # camera frames back to uint8: the env renders uint8 (lerobot_eval preprocess /255)
+                    rec = {k: ((v[j, :L].cpu().numpy() * 255).round().astype(np.uint8)
+                               if k.startswith("observation.image") else v[j, :L].cpu().numpy().astype(np.float32))
+                           for k, v in obs.items()}
                 out.append(RolloutResult(
                     int(s), bool(succ[j]), L,
                     states=None if obs_state is None else obs_state[j, :L].cpu().numpy(),
-                    actions=d["action"][j, :L].cpu().numpy()))
+                    actions=d["action"][j, :L].cpu().numpy(), observations=rec))
             env.close()
         return out
