@@ -187,12 +187,12 @@ class UtilSampler:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            try:
-                out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used",
-                                      "--format=csv,noheader,nounits"], capture_output=True, text=True).stdout
-                u, m = (float(x) for x in out.strip().splitlines()[0].split(","))
+            try:  # the GPU(s) in CUDA_VISIBLE_DEVICES only (runs/gpu.py), not the host's first GPU
+                from robocurate.runs import gpu
+
+                u, gib = gpu.util_mem()
                 self.samples.append(u)
-                self.mem.append(m / 1024)
+                self.mem.append(gib)
             except Exception:  # noqa: BLE001 - sampling is best effort
                 pass
             self._stop.wait(self.interval_s)
