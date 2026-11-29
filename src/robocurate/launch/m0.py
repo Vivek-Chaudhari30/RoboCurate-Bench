@@ -113,6 +113,25 @@ def check_disk(scratch: Path, cap_gb: float = DISK_CAP_GB) -> dict[str, Any]:
     return info
 
 
+def check_egl(env_type: str, log: Callable[[str], None], env: dict[str, str] | None = None,
+              preflight: Callable[[dict[str, str]], dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """Before any training, after stage a has found the GPU free: the EGL device lerobot-eval will render on must be
+    an NVIDIA hardware renderer (sim/egl_check.py). kyoto, 2026-11-28: the smoke run trained and only its eval failed.
+    Tasks that do not render through EGL (PushT: pygame) are skipped."""
+    from robocurate.sim import egl_check
+
+    env = dict(os.environ) if env is None else env
+    if env_type not in egl_check.EGL_ENV_TYPES or env.get("MUJOCO_GL", "").lower() != "egl":
+        log(f"egl: preflight skipped (env {env_type}, MUJOCO_GL={env.get('MUJOCO_GL')!r})")
+        return None
+    try:
+        r = (egl_check.preflight if preflight is None else preflight)(env)
+    except egl_check.EGLCheckError as e:
+        raise KitError(f"{e}\nNo training was started.") from None
+    log(f"egl: preflight OK {r}")
+    return r
+
+
 # ---------------------------------------------------------------------------- probes (GPU side effects)
 
 
@@ -770,19 +789,20 @@ def main(argv: list[str] | None = None) -> int:
     summary["disk"] = check_disk(scratch)
     log(f"disk: {summary['disk']}")
 
-    if "a" in stages:
-        summary["waited_h"] = stage_a_wait(probe, log, sleep=sleep) / 3600
-    smoke = None
-    if "b" in stages:
-        smoke, hist = stage_b(probe, log, default_num_workers())
-        summary["smoke"] = [asdict_round(h) for h in hist]
-        summary["num_workers"] = smoke.num_workers
     from robocurate.config import load_task, resolve_config_path
 
     task_cfg = load_task(resolve_config_path(load_calibration(cal_path, mode="calibration").task),
                          mode="calibration")
     diffusion = task_cfg.policy_type == "diffusion"
-
+    if "a" in stages:
+        summary["waited_h"] = stage_a_wait(probe, log, sleep=sleep) / 3600
+    if not a.dry_run and stages & {"b", "c", "d", "e"}:  # pragma: no cover - GPU host
+        summary["egl"] = check_egl(task_cfg.env_type, log)
+    smoke = None
+    if "b" in stages:
+        smoke, hist = stage_b(probe, log, default_num_workers())
+        summary["smoke"] = [asdict_round(h) for h in hist]
+        summary["num_workers"] = smoke.num_workers
     def stage_c() -> None:
         ok, detail = probe.gpu_tests()
         what = "determinism at the protocol eval batch (D-035)" if diffusion else "determinism / batch invariance"

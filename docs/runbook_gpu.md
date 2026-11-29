@@ -13,6 +13,14 @@ tmux, on the branch Vivek names, with a clean git tree.
   import (`lerobot/utils/constants.py:69`), and the kit checks this. Before the first real run, edit
   `scripts/env.sh` so that `ROBOCURATE_SCRATCH` is the D-027 path and `CUDA_VISIBLE_DEVICES` names the GPU by its UUID (`nvidia-smi -L`; every nvidia-smi check is scoped to it, runs/gpu.py, and an integer index needs `CUDA_DEVICE_ORDER=PCI_BUS_ID`); its CPU-only
   line must go only when the task prompt allows GPU use.
+- **Rendering (Task A only):** ALOHA renders through dm_control EGL; PushT (Task B) renders with pygame and needs no
+  EGL. Before any training, M0 (after stage a), `robocurate run` / `prepare --backend local` and
+  `gpu_phase_rollouts.sh` probe the EGL device lerobot-eval will use (`src/robocurate/sim/egl_check.py`, child
+  process with a timeout) and stop unless it is an NVIDIA hardware renderer on the visible GPU. A software renderer
+  (llvmpipe) is refused: it would distort the stage d eval timings and the per-run cost. On a host with more than
+  one EGL device, find the right one once with `python -m robocurate.sim.egl_check --scan` and set
+  `MUJOCO_EGL_DEVICE_ID` in `scripts/env.sh`. kyoto (2026-11-28): GPU 0 has failed (nvidia-smi "Unknown Error");
+  EGL device 0 hangs and 1, 2 cannot initialize, so the default device does not work there.
 - **Disk:** at most 200 GB under the scratch directory. df and quota are checked at startup, and the disk guard is
   checked again before every run.
   - D-018 cleanup: each run's materialized subset is deleted after the run.
@@ -39,6 +47,7 @@ scripts/m0_pipeline.sh --task a
 | stage | does | output |
 |---|---|---|
 | a | waits for a free GPU | log line with hours waited |
+| egl | Task A: EGL preflight on the configured device; on failure it scans every device, prints a table and the `MUJOCO_EGL_DEVICE_ID` to set, and stops before any training | `egl` in `m0_summary.json` |
 | b, b2 | 500-step smoke train + 10 eval episodes on calibration seeds (300000+); if GPU util < 50% and data wait > 30%, retries with `num_workers` doubled (at most twice) | `smoke` in `m0_summary.json` |
 | c | `pytest -m gpu tests/test_gpu.py`: training seed determinism (loss trajectory, 1e-3 rel.); ACT: eval batch invariance (per-episode success equal at batch 5 and 25); diffusion (D-035): eval determinism at the protocol-fixed batch, run after stage d | on failure, the pipeline stops with the pytest output (diagnose, do not work around) |
 | d | eval batch = fastest of {5, 10, 25, 50} under 12 GB; S = LeRobot's default steps (100,000, `configs/train.py:111`) capped so one run (train + 200 final + 9 x 50 intermediate eval episodes) takes at most 2.5 h; stops if S < 25% of the default | writes `steps`, `intermediate_save_freq` (S/10), `eval_batch_size`, `batch_size` (LeRobot default 8, D-017), `num_workers` into the calibration config; diffusion tasks also write `eval_batch_size.<task>` into protocol.yaml (D-035, the only protocol write before the freeze); commits both |
@@ -64,7 +73,7 @@ gym-pusht 0.1.8, pymunk 6.11.1 and diffusers 0.39.0, and all three are locked in
 scripts/m0_pipeline.sh --task b
 ```
 
-Same stages, with the same estimate formula. D-035: Diffusion Policy samples noise at eval, so its eval batch is
+Same stages, with the same estimate formula (no EGL preflight: PushT renders with pygame). D-035: Diffusion Policy samples noise at eval, so its eval batch is
 fixed per task in protocol.yaml by stage d, and stage c (run after d) checks determinism at that batch only. If it
 fails, the
 pipeline stops by design, and Vivek decides (for example, fix the eval batch size per task in the protocol).
@@ -137,5 +146,7 @@ On hokkaido, as the user:
 
 1. Check that `/share/datasets/robocurate` exists and is writable: `mkdir -p` it once, then check with `df -h`.
 2. Edit `scripts/env.sh` per section 0.
-3. Start `tmux new -s rcb-m0`.
-4. Run `source scripts/env.sh && scripts/m0_pipeline.sh --task a`.
+3. For Task A on a multi-GPU host: `source scripts/env.sh && python -m robocurate.sim.egl_check --scan` while the GPU
+   is free, then set the `MUJOCO_EGL_DEVICE_ID` it recommends.
+4. Start `tmux new -s rcb-m0`.
+5. Run `source scripts/env.sh && scripts/m0_pipeline.sh --task a`.

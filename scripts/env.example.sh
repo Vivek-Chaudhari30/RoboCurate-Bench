@@ -4,6 +4,9 @@ export ROBOCURATE_SCRATCH="${ROBOCURATE_SCRATCH:-$HOME/robocurate-scratch}"
 export HF_HOME="$ROBOCURATE_SCRATCH/hf"
 export HF_LEROBOT_HOME="$ROBOCURATE_SCRATCH/lerobot"   # read by lerobot/utils/constants.py:69
 export MUJOCO_GL=egl
+# Task A (ALOHA) renders through EGL. Multi-GPU host: pick the device with `python -m robocurate.sim.egl_check --scan`
+# (an NVIDIA renderer on the GPU named below), e.g.
+#   export MUJOCO_EGL_DEVICE_ID=<id the scan recommends>
 export PYTHONNOUSERSITE=1   # keep ~/.local site-packages out of the env
 # This task is CPU-only. Remove only when a task prompt explicitly allows GPU use.
 export CUDA_VISIBLE_DEVICES=""

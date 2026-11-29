@@ -123,6 +123,14 @@ def main(argv: list[str] | None = None) -> int:
         from robocurate.sim.scripted_aloha import ensure_cpu_renderer
 
         ensure_cpu_renderer()
+    if not a.fake_checkpoints:  # ALOHA renders through EGL: check the device before rolling out (sim/egl_check.py)
+        from robocurate.config import load_task
+        from robocurate.sim import egl_check
+
+        try:
+            egl_check.guard(load_task(a.task).env_type)
+        except egl_check.EGLCheckError as e:
+            raise SystemExit(str(e)) from None
     rep = generate(a.recipe, a.task, Path(a.out), Path(a.m0_run_dir), a.steps, a.protocol,
                    "cpu" if a.fake_checkpoints else a.device, a.fake_checkpoints, a.max_episodes, a.episode_length)
     print(json.dumps(rep, indent=1))
