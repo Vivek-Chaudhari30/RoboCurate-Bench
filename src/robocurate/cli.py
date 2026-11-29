@@ -87,6 +87,7 @@ def cmd_prepare(args) -> int:
         if args.reference_policy:
             from robocurate.curation.rollouts import LeRobotRolloutBackend, reference_policy_loader
 
+            _egl_preflight(plan.task.env_type)
             rollouts = LeRobotRolloutBackend(plan.task.env_type, plan.task.env_task, device=args.device)
             # A path string is not a policy: gradsim_return calls policy.eval() and demo_score rolls the
             # object out (curation/rollouts.py checkpoint_dir). None still raises PrepareError.
@@ -106,6 +107,17 @@ def cmd_prepare(args) -> int:
               f"rollouts {r['rollouts_used']}, key {r['key'][:12]}")
     print(f"selections -> {out}")
     return 0
+
+
+def _egl_preflight(env_type: str, env: dict[str, str] | None = None) -> dict | None:
+    """ALOHA evals and rollouts render through EGL: check the device before any training (sim/egl_check.py)."""
+    from robocurate.runs.backends.local import LocalBackendRefused
+    from robocurate.sim import egl_check
+
+    try:
+        return egl_check.guard(env_type, env)
+    except egl_check.EGLCheckError as e:
+        raise LocalBackendRefused(str(e)) from None
 
 
 def cmd_run(args) -> int:
@@ -135,6 +147,7 @@ def cmd_run(args) -> int:
         from robocurate.runs.backends.local import LocalBackend, require_gpu_env
 
         require_gpu_env()  # refuses when CUDA_VISIBLE_DEVICES is empty (CPU-only tasks)
+        _egl_preflight(plan.task.env_type)
         dataset = plan.grid.dataset if is_cal else plan.task.train_dataset
         root = args.dataset_root
         if root is None and not is_cal:  # mixtures are built under $ROBOCURATE_SCRATCH/datasets/<repo_id>
